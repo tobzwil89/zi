@@ -1,0 +1,8 @@
+# Nur die App wird veröffentlicht
+*.apkg
+*.colpkg
+.taste-skill/
+.claude/
+icons/concepts/
+CLAUDE.md
+.DS_Store
