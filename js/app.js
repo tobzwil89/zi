@@ -239,16 +239,20 @@ function deckView(id) {
   $("#anki").onchange = e => setDeck({ ankiStyle: e.target.checked });
   $("#del").onclick = async () => {
     if (!confirm(`Stapel „${d.name}“ mit ${s.total} Karten und dem ganzen Lernstand löschen? Das lässt sich nicht rückgängig machen.`)) return;
-    const w = [["decks", id, null]];
-    const notes = new Set();
-    for (const [cid, c] of M.cards) if (c.deck === id) { w.push(["cards", cid, null]); notes.add(c.note); }
-    for (const [, c] of M.cards) if (c.deck !== id) notes.delete(c.note);
-    notes.forEach(n => w.push(["notes", n, null]));
-    if (id === HSK_DECK) w.push(["kv", "seeded", true]);
-    await Store.write(w);
-    await Store.clearMedia(id);
+    await deleteDeckLocal(id);
+    Sync.deckDeleted(id, d.name); // auch auf den anderen Geräten löschen
     location.hash = "#/";
   };
+}
+async function deleteDeckLocal(id) {
+  const w = [["decks", id, null]];
+  const notes = new Set();
+  for (const [cid, c] of M.cards) if (c.deck === id) { w.push(["cards", cid, null]); notes.add(c.note); }
+  for (const [, c] of M.cards) if (c.deck !== id) notes.delete(c.note);
+  notes.forEach(n => w.push(["notes", n, null]));
+  if (id === HSK_DECK) w.push(["kv", "seeded", true]);
+  await Store.write(w);
+  await Store.clearMedia(id);
 }
 function meaning(noteId) {
   const n = M.notes.get(noteId);
@@ -711,7 +715,7 @@ async function runImport(file) {
     if (!/\.(apkg|colpkg)$/i.test(file.name)) throw new Error("Bitte eine .apkg-Datei aus Anki wählen.");
     const r = await Apkg.importFile(file, step);
     await Sync.applyExtra(); // Lernstand von anderen Geräten auf die neuen Karten übertragen
-    Sync.soon();
+    await Sync.deckImported(r.decks); // Deck auch auf die anderen Geräte bringen
     sheet.querySelector("h2").textContent = "Import fertig";
     step(r.decks.map(d => `„${d.name}“: ${d.count} Karten`).join(", ") + (r.media ? `, ${r.media} Medien-Dateien.` : "."));
     sheet.querySelector("#act").innerHTML = `<a class="btn" style="width:100%" href="#/deck/${encodeURIComponent(r.decks[0]?.id || "")}">Stapel öffnen</a>`;
@@ -740,6 +744,7 @@ function toast(text) {
   await seed();
   navigator.storage?.persist?.();
   document.addEventListener("zi-synced", e => {
+    if (e.detail.installed?.length) toast(`Vom anderen Gerät übernommen: ${e.detail.installed.join(", ")}`);
     const page = (location.hash.split("/")[1] || "");
     if (e.detail.ok && !S && (page === "" || page === "deck" || page === "stats")) route();
     if (page === "settings") { renderSync(); renderReminder(); }
