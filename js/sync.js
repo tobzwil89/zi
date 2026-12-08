@@ -29,7 +29,10 @@ const Sync = (() => {
     const cards = { ...extra.cards }, decks = { ...extra.decks };
     for (const [id, c] of M.cards) if (!c.isNew || c.mod) cards[id] = pick(c, STATE);
     for (const [id, d] of M.decks) decks[id] = pick(d, DECK);
-    return { app: "zi", v: 1, cards, decks, settings: M.kv.settings || {}, revlog: [...M.revlog.values()] };
+    // Erinnerungen: ein Eintrag pro Gerät (Push-Adresse, Uhrzeit, Zeitzone), gelesen vom Erinnerungsdienst (GitHub Action)
+    const push = { ...(M.kv.pushOthers || {}) };
+    if (M.kv.push && M.kv.deviceId) push[M.kv.deviceId] = M.kv.push;
+    return { app: "zi", v: 1, cards, decks, settings: M.kv.settings || {}, push, revlog: [...M.revlog.values()] };
   }
 
   // Fremden Stand einarbeiten. Gibt zurück, ob dieses Gerät etwas hat, das dem anderen fehlt.
@@ -56,6 +59,14 @@ const Sync = (() => {
     const rs = remote.settings || {}, ls = M.kv.settings || {};
     if ((rs.mod || 0) > (ls.mod || 0)) w.push(["kv", "settings", rs]);
     else if ((ls.mod || 0) > (rs.mod || 0)) localNewer = true;
+
+    const others = { ...(M.kv.pushOthers || {}) };
+    for (const [id, r] of Object.entries(remote.push || {})) {
+      if (id === M.kv.deviceId) continue; // für dieses Gerät gilt der Stand hier
+      if ((r.mod || 0) >= (others[id]?.mod || 0)) others[id] = r;
+    }
+    w.push(["kv", "pushOthers", others]);
+    if (M.kv.push && (M.kv.push.mod || 0) > (remote.push?.[M.kv.deviceId]?.mod || 0)) localNewer = true;
 
     const remoteKeys = new Set();
     for (const e of remote.revlog || []) {

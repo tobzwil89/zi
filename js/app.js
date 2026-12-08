@@ -564,6 +564,10 @@ function settingsView() {
       <div class="panel" id="syncPanel"></div>
     </div>
     <div class="set">
+      <div><h2>Erinnerung</h2><p>Eine Mitteilung am Abend, aber nur an Tagen, an denen du noch nicht gelernt hast.</p></div>
+      <div class="panel" id="remindPanel"></div>
+    </div>
+    <div class="set">
       <div><h2>Sicherung</h2><p>Lernstand und Karten als Datei. Bilder und Ton sind nicht enthalten, dafür das Deck neu importieren.</p></div>
       <div class="panel">
         <div class="field"><span class="note" id="persist"></span><button class="btn small" id="export">Sichern</button></div>
@@ -579,6 +583,7 @@ function settingsView() {
   $("#export").onclick = exportBackup;
   $("#restore").onclick = () => pickFile(".json,application/json", restoreBackup);
   renderSync();
+  renderReminder();
   navigator.storage?.persisted?.().then(p => $("#persist").textContent = p ? "Speicher ist dauerhaft geschützt." : "Tipp: Über „Zum Home-Bildschirm“ installiert, löscht iOS die Daten nicht.");
 }
 
@@ -615,6 +620,49 @@ function renderSync() {
       renderSync();
     };
   }
+}
+
+// ---------- Erinnerung ----------
+const VAPID_PUBLIC = "BCXxTXIHvO4EQixPrneyC9MgUngph5MgEsvUEymZpengnD8vATcy6bGw8q_kQFxc3Dd2462Uzq3a0Pmkm5pmiqc";
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+function renderReminder() {
+  const el = $("#remindPanel");
+  if (!el) return;
+  const r = M.kv.push || { on: false, hour: 19 };
+  const standaloneHint = /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone
+    ? "Auf dem iPhone geht das nur, wenn du Zì vom Home-Bildschirm aus öffnest." : "Dieser Browser kann keine Mitteilungen empfangen.";
+  if (!pushSupported()) { el.innerHTML = `<p class="note">${standaloneHint}</p>`; return; }
+  if (!Sync.enabled()) { el.innerHTML = `<p class="note">Verbinde zuerst die Synchronisierung. Der Erinnerungsdienst sieht dort nach, ob du heute schon gelernt hast.</p>`; return; }
+  const hours = Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === r.hour ? "selected" : ""}>${String(h).padStart(2, "0")}:00</option>`).join("");
+  el.innerHTML = `
+    <div class="field"><label for="remOn">Erinnern, wenn ich noch nicht gelernt habe</label><input type="checkbox" class="switch" id="remOn" ${r.on ? "checked" : ""}></div>
+    <div class="field"><label for="remHour">Uhrzeit</label><select id="remHour" class="select">${hours}</select></div>
+    <p class="note">Kommt gegen diese Uhrzeit, manchmal ein paar Minuten später. Gilt nur für dieses Gerät.</p>
+    ${r.on ? `<div class="field"><span class="note">Mitteilungen erlaubt: ${Notification.permission === "granted" ? "ja" : "nein"}</span><button class="link" id="remTest">Probe-Mitteilung</button></div>` : ""}`;
+  $("#remOn").onchange = e => setReminder({ on: e.target.checked }).catch(err => { toast(err.message); renderReminder(); });
+  $("#remHour").onchange = e => setReminder({ hour: +e.target.value }).catch(err => toast(err.message));
+  $("#remTest")?.addEventListener("click", async () => {
+    const reg = await navigator.serviceWorker.ready;
+    reg.showNotification("Heute noch nicht gelernt", { body: "So sieht die Erinnerung aus.", icon: "icons/icon-192.png", tag: "zi-erinnerung" });
+  });
+}
+async function setReminder(patch) {
+  const r = { on: false, hour: 19, ...(M.kv.push || {}), ...patch };
+  if (patch.on) {
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") throw new Error("Mitteilungen wurden nicht erlaubt. In den iPhone-Einstellungen unter Mitteilungen → Zì änderbar.");
+    const reg = await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: VAPID_PUBLIC });
+    r.sub = sub.toJSON();
+  }
+  r.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Berlin";
+  r.mod = Date.now();
+  const w = [["kv", "push", r]];
+  if (!M.kv.deviceId) w.push(["kv", "deviceId", "d" + Math.random().toString(36).slice(2, 10)]);
+  await Store.write(w);
+  await Sync.run().catch(() => {});
+  if (patch.on !== undefined) toast(r.on ? `Erinnerung um ${r.hour}:00 ist an` : "Erinnerung ist aus");
+  renderReminder();
 }
 
 function exportBackup() {
@@ -694,7 +742,7 @@ function toast(text) {
   document.addEventListener("zi-synced", e => {
     const page = (location.hash.split("/")[1] || "");
     if (e.detail.ok && !S && (page === "" || page === "deck" || page === "stats")) route();
-    if (page === "settings") renderSync();
+    if (page === "settings") { renderSync(); renderReminder(); }
   });
   Sync.quiet();
   if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js");
