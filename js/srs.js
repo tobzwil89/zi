@@ -41,6 +41,9 @@ const SRS = (() => {
     return c;
   }
 
+  // Neues Wort wurde vorgestellt: erste Abfrage nach 1 Minute, dann die normalen Lernschritte
+  const introduce = (c, now = Date.now()) => ({ ...c, isNew: false, step: 0, ivl: 0, due: now + STEPS[0] * MIN, reps: (c.reps || 0) + 1 });
+
   function fmt(ms) {
     const m = Math.max(1, Math.round(ms / MIN));
     if (m < 60) return m + " Min";
@@ -51,5 +54,5 @@ const SRS = (() => {
     return (d / 365).toFixed(1).replace(".", ",") + " J.";
   }
 
-  return { MIN, DAY, dayStart, dayKey, fresh, inLearning, isDue, schedule, fmt };
+  return { MIN, DAY, dayStart, dayKey, fresh, inLearning, isDue, schedule, introduce, fmt };
 })();

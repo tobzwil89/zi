@@ -65,12 +65,21 @@ function deckStats(deckId, now = Date.now()) {
     else { r.learnIds.push(id); if (c.due <= now) r.learn++; else if (c.due < end) r.learnSoon++; }
   }
   const limit = Math.max(0, (deck?.newPerDay ?? 20) - doneNew);
-  r.newIds = r.newIds.sort((a, b) => (M.cards.get(a).pos || 0) - (M.cards.get(b).pos || 0)).slice(0, limit);
+  const key = deck?.shuffle === false
+    ? id => M.cards.get(id).pos || 0
+    : id => hash(id + SRS.dayKey(now)); // gemischt, aber den ganzen Tag über gleich
+  r.newIds = r.newIds.map(id => [key(id), id]).sort((a, b) => a[0] - b[0]).map(x => x[1]).slice(0, limit);
   r.newToday = r.newIds.length;
   r.doneNew = doneNew;
   return r;
 }
 const allDecks = () => [...M.decks.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name, "de"));
+
+function hash(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
 
 // ---------- Router ----------
 function route() {
@@ -202,6 +211,7 @@ function deckView(id) {
         <div class="panel-head"><h2>Nächste 7 Tage</h2></div>
         ${forecast(id)}
         <div class="field" style="margin-top:20px"><label for="npd">Neue Karten pro Tag</label><input type="number" id="npd" min="0" max="999" value="${d.newPerDay}"></div>
+        <div class="field"><label for="shuffle">Neue Karten mischen</label><input type="checkbox" class="switch" id="shuffle" ${d.shuffle === false ? "" : "checked"}></div>
         <div class="field"><label for="anki">Original-Design aus Anki</label><input type="checkbox" class="switch" id="anki" ${d.ankiStyle ? "checked" : ""}></div>
         <p class="note">Aus: Karten erscheinen im Stil dieser App, Schriftgrößen und Farben aus dem Deck werden ignoriert.</p>
         <div class="field"><a class="link" href="#/search/${encodeURIComponent(id)}">Karten ansehen</a><button class="link danger" id="del">Stapel löschen</button></div>
@@ -214,6 +224,7 @@ function deckView(id) {
     $("#wallAll").remove();
   });
   $("#npd").onchange = e => Store.write([["decks", id, { ...M.decks.get(id), newPerDay: Math.max(0, +e.target.value || 0) }]]);
+  $("#shuffle").onchange = e => Store.write([["decks", id, { ...M.decks.get(id), shuffle: e.target.checked }]]);
   $("#anki").onchange = e => Store.write([["decks", id, { ...M.decks.get(id), ankiStyle: e.target.checked }]]);
   $("#del").onclick = async () => {
     if (!confirm(`Stapel „${d.name}“ mit ${s.total} Karten und dem ganzen Lernstand löschen? Das lässt sich nicht rückgängig machen.`)) return;
@@ -304,11 +315,26 @@ async function nextCard() {
   const html = Render.card(nt, tmpl, note, { ord: c.ord, deck: deck.name });
   S.cur = { id, c, nt, deck, html };
   S.revealed = false;
+  S.intro = c.isNew && c.ord === 0; // Erste Karte eines Worts: erst vorstellen, nicht abfragen
   $("#sdeck").textContent = deck.name;
+  if (S.intro) return introduce();
   await show("q");
   $("#bar").innerHTML = `<button class="btn" id="showA">Antwort zeigen</button>`;
   $("#showA").onclick = reveal;
   autoplay("q");
+}
+async function introduce() {
+  S.revealed = true;
+  await show("a");
+  const tag = document.createElement("div");
+  tag.className = "intro-tag"; tag.textContent = "Neues Wort";
+  $("#cardbox").append(tag);
+  $("#bar").innerHTML = `<div class="intro-bar">
+    <button class="btn secondary" id="knownAlready">Kenne ich schon</button>
+    <button class="btn" id="learnIt">Eingeprägt</button></div>`;
+  $("#knownAlready").onclick = () => rate(4);
+  $("#learnIt").onclick = () => rate("intro");
+  autoplay("a");
 }
 function finished() {
   const t = todayLog();
@@ -375,6 +401,7 @@ async function show(side) {
   };
   // Lautsprecher oben rechts, wenn Chinesisch auf der Karte steht und kein eigener Ton da ist
   $("#cardbox .speak")?.remove();
+  $("#cardbox .intro-tag")?.remove();
   if (!wrap.querySelector(".say") && Render.firstChinese(src)) {
     const b = document.createElement("button");
     b.className = "icon-btn speak"; b.setAttribute("aria-label", "Vorlesen"); b.innerHTML = Render.SPEAKER;
@@ -419,7 +446,8 @@ async function rate(g) {
   const { id, c } = S.cur;
   S.history.push({ id, c, log: M.kv.log });
   S.count++;
-  await Store.write([["cards", id, SRS.schedule(c, g)], logReview(c.deck, c.isNew)]);
+  const next = g === "intro" ? SRS.introduce(c) : SRS.schedule(c, g);
+  await Store.write([["cards", id, next], logReview(c.deck, c.isNew)]);
   nextCard();
 }
 async function undo() {
@@ -431,8 +459,8 @@ async function undo() {
 }
 document.addEventListener("keydown", e => {
   if (!S?.cur || e.target.matches("input")) return;
-  if (e.code === "Space" || e.key === "Enter") { e.preventDefault(); S.revealed ? rate(3) : reveal(); }
-  else if (S.revealed && "1234".includes(e.key)) rate(+e.key);
+  if (e.code === "Space" || e.key === "Enter") { e.preventDefault(); S.intro ? rate("intro") : S.revealed ? rate(3) : reveal(); }
+  else if (S.revealed && !S.intro && "1234".includes(e.key)) rate(+e.key);
   else if (e.key === "p") speakCurrent();
   else if (e.key === "z") undo();
   else if (e.key === "Escape") leaveStudy();
