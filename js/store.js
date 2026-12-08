@@ -1,13 +1,13 @@
 // Speicher: IndexedDB. Alles außer Medien wird beim Start in den Speicher geladen.
 const Store = (() => {
-  const STORES = ["kv", "decks", "notetypes", "notes", "cards", "media"];
+  const STORES = ["kv", "decks", "notetypes", "notes", "cards", "media", "revlog"];
   let idb;
-  const mem = { kv: {}, decks: new Map(), notetypes: new Map(), notes: new Map(), cards: new Map() };
+  const mem = { kv: {}, decks: new Map(), notetypes: new Map(), notes: new Map(), cards: new Map(), revlog: new Map() };
 
   function open() {
     return new Promise((res, rej) => {
-      const r = indexedDB.open("zi-app", 1);
-      r.onupgradeneeded = () => STORES.forEach(s => r.result.createObjectStore(s));
+      const r = indexedDB.open("zi-app", 2);
+      r.onupgradeneeded = () => STORES.forEach(s => { if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s); });
       r.onsuccess = () => { idb = r.result; res(); };
       r.onerror = () => rej(r.error);
     });
@@ -16,7 +16,7 @@ const Store = (() => {
   const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 
   async function loadAll() {
-    for (const s of ["decks", "notetypes", "notes", "cards"]) {
+    for (const s of ["decks", "notetypes", "notes", "cards", "revlog"]) {
       const os = tx(s);
       const [keys, vals] = await Promise.all([req(os.getAllKeys()), req(os.getAll())]);
       keys.forEach((k, i) => mem[s].set(k, vals[i]));

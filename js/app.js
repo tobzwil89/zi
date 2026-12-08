@@ -7,21 +7,30 @@ const HSK_DECK = "deck:HSK 1 (neu)";
 
 // ---------- Einstellungen und Protokoll ----------
 const settings = () => ({ autoSpeak: true, rate: 0.85, ...(M.kv.settings || {}) });
-const saveSettings = s => Store.write([["kv", "settings", s]]);
-const todayLog = () => (M.kv.log || {})[SRS.dayKey()] || { reviews: 0, decks: {} };
-function logReview(deckId, wasNew) {
-  const log = { ...(M.kv.log || {}) }, k = SRS.dayKey();
-  const t = log[k] ? { ...log[k], decks: { ...log[k].decks } } : { reviews: 0, decks: {} };
-  t.reviews++;
-  if (wasNew) t.decks[deckId] = (t.decks[deckId] || 0) + 1;
-  log[k] = t;
-  return ["kv", "log", log];
+const saveSettings = s => Store.write([["kv", "settings", { ...s, mod: Date.now() }]]).then(Sync.soon);
+// Bewertungsprotokoll: ein Eintrag pro Bewertung [Zeit, Karten-ID, Note (0 = vorgestellt), Abstand in Tagen, Stapel, neu?]
+// Dazu das alte Tagesprotokoll (kv.log) aus der Zeit vor dem Protokoll.
+function todayLog() {
+  const start = SRS.dayStart(), t = { reviews: 0, decks: {} };
+  for (const e of M.revlog.values()) if (e[0] >= start) { t.reviews++; if (e[5]) t.decks[e[4]] = (t.decks[e[4]] || 0) + 1; }
+  const old = (M.kv.log || {})[SRS.dayKey()];
+  if (old) {
+    t.reviews = Math.max(t.reviews, old.reviews || 0);
+    for (const [d, n] of Object.entries(old.decks || {})) t.decks[d] = Math.max(t.decks[d] || 0, n);
+  }
+  return t;
+}
+function reviewDays() { // Tag → Anzahl Bewertungen
+  const days = new Map();
+  for (const e of M.revlog.values()) { const k = SRS.dayKey(e[0]); days.set(k, (days.get(k) || 0) + 1); }
+  for (const [k, v] of Object.entries(M.kv.log || {})) if (v.reviews) days.set(k, Math.max(days.get(k) || 0, v.reviews));
+  return days;
 }
 function streak() {
-  const log = M.kv.log || {};
+  const days = reviewDays();
   let n = 0, d = SRS.dayStart();
-  if (!log[SRS.dayKey(d)]) d -= SRS.DAY; // heute noch nicht gelernt: Serie bis gestern zählen
-  while (log[SRS.dayKey(d)]?.reviews) { n++; d -= SRS.DAY; }
+  if (!days.get(SRS.dayKey(d))) d -= SRS.DAY; // heute noch nicht gelernt: Serie bis gestern zählen
+  while (days.get(SRS.dayKey(d))) { n++; d -= SRS.DAY; }
   return n;
 }
 
@@ -86,13 +95,14 @@ function route() {
   const h = location.hash.slice(1) || "/";
   const [, page, arg] = h.split("/");
   document.querySelectorAll("[data-tab]").forEach(a => a.classList.toggle("on",
-    a.dataset.tab === (page === "search" ? "search" : page === "settings" ? "settings" : "home")));
+    a.dataset.tab === (["search", "settings", "stats"].includes(page) ? page : "home")));
   closeStudy();
   document.querySelector(".sheet")?.remove();
   if (page === "deck") deckView(decodeURIComponent(arg));
   else if (page === "study") startStudy(decodeURIComponent(arg || ""));
   else if (page === "search") searchView();
   else if (page === "settings") settingsView();
+  else if (page === "stats") statsView();
   else homeView();
   window.scrollTo(0, 0);
 }
@@ -223,9 +233,10 @@ function deckView(id) {
     wallEl.innerHTML = wall.map(x => `<button class="${x.st} ${x.hz.length > 1 ? "w" + Math.min(x.hz.length, 3) : ""}" data-n="${esc(x.n)}">${esc(x.hz.slice(0, 3))}</button>`).join("");
     $("#wallAll").remove();
   });
-  $("#npd").onchange = e => Store.write([["decks", id, { ...M.decks.get(id), newPerDay: Math.max(0, +e.target.value || 0) }]]);
-  $("#shuffle").onchange = e => Store.write([["decks", id, { ...M.decks.get(id), shuffle: e.target.checked }]]);
-  $("#anki").onchange = e => Store.write([["decks", id, { ...M.decks.get(id), ankiStyle: e.target.checked }]]);
+  const setDeck = patch => Store.write([["decks", id, { ...M.decks.get(id), ...patch, mod: Date.now() }]]).then(Sync.soon);
+  $("#npd").onchange = e => setDeck({ newPerDay: Math.max(0, +e.target.value || 0) });
+  $("#shuffle").onchange = e => setDeck({ shuffle: e.target.checked });
+  $("#anki").onchange = e => setDeck({ ankiStyle: e.target.checked });
   $("#del").onclick = async () => {
     if (!confirm(`Stapel „${d.name}“ mit ${s.total} Karten und dem ganzen Lernstand löschen? Das lässt sich nicht rückgängig machen.`)) return;
     const w = [["decks", id, null]];
@@ -274,6 +285,7 @@ function startStudy(target) {
   nextCard();
 }
 function leaveStudy() {
+  Sync.quiet();
   location.hash = !S || S.target === "all" ? "#/" : "#/deck/" + encodeURIComponent(S.target);
 }
 function closeStudy() {
@@ -444,16 +456,19 @@ function reveal() {
 async function rate(g) {
   if (!S?.cur || !S.revealed) return;
   const { id, c } = S.cur;
-  S.history.push({ id, c, log: M.kv.log });
+  const now = Date.now();
+  const next = { ...(g === "intro" ? SRS.introduce(c, now) : SRS.schedule(c, g, now)), mod: now };
+  const key = now + "|" + id;
+  S.history.push({ id, c, key });
   S.count++;
-  const next = g === "intro" ? SRS.introduce(c) : SRS.schedule(c, g);
-  await Store.write([["cards", id, next], logReview(c.deck, c.isNew)]);
+  await Store.write([["cards", id, next], ["revlog", key, [now, id, g === "intro" ? 0 : g, next.ivl, c.deck, c.isNew ? 1 : 0]]]);
+  Sync.soon();
   nextCard();
 }
 async function undo() {
   const h = S?.history.pop();
   if (!h) return;
-  await Store.write([["cards", h.id, h.c], ["kv", "log", h.log || {}]]);
+  await Store.write([["cards", h.id, { ...h.c, mod: Date.now() }], ["revlog", h.key, null]]);
   S.count = Math.max(0, S.count - 1);
   nextCard();
 }
@@ -545,6 +560,10 @@ function settingsView() {
       <div class="panel"><div class="field"><span class="note">Bilder und Ton aus dem Deck werden übernommen.</span><button class="btn small" id="import">Deck importieren</button></div></div>
     </div>
     <div class="set">
+      <div><h2>Synchronisierung</h2><p>Gleicht deinen Lernstand zwischen iPhone und Mac ab, über ein geheimes Gist in deinem GitHub-Konto. Decks importierst du auf jedem Gerät einmal selbst.</p></div>
+      <div class="panel" id="syncPanel"></div>
+    </div>
+    <div class="set">
       <div><h2>Sicherung</h2><p>Lernstand und Karten als Datei. Bilder und Ton sind nicht enthalten, dafür das Deck neu importieren.</p></div>
       <div class="panel">
         <div class="field"><span class="note" id="persist"></span><button class="btn small" id="export">Sichern</button></div>
@@ -559,7 +578,43 @@ function settingsView() {
   $("#import").onclick = pickImport;
   $("#export").onclick = exportBackup;
   $("#restore").onclick = () => pickFile(".json,application/json", restoreBackup);
+  renderSync();
   navigator.storage?.persisted?.().then(p => $("#persist").textContent = p ? "Speicher ist dauerhaft geschützt." : "Tipp: Über „Zum Home-Bildschirm“ installiert, löscht iOS die Daten nicht.");
+}
+
+function renderSync() {
+  const el = $("#syncPanel");
+  if (!el) return;
+  const c = Sync.cfg();
+  if (c?.gistId) {
+    const when = c.last ? new Date(c.last).toLocaleString("de", { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "noch nie";
+    el.innerHTML = `
+      <div class="field"><span>Verbunden mit <b>${esc(c.user || "GitHub")}</b></span><button class="btn small" id="syncNow">Jetzt abgleichen</button></div>
+      <p class="note ${c.error ? "err" : ""}">${c.error ? "Letzter Versuch fehlgeschlagen: " + esc(c.error) : "Zuletzt abgeglichen: " + when}</p>
+      <div class="field"><span class="note">Abgleich läuft beim Öffnen, nach dem Lernen und beim Verlassen der App.</span><button class="link danger" id="syncOff">Trennen</button></div>`;
+    $("#syncNow").onclick = async () => {
+      $("#syncNow").disabled = true;
+      try { await Sync.run(); toast("Abgeglichen"); } catch (e) { toast(e.message); }
+      renderSync();
+    };
+    $("#syncOff").onclick = async () => {
+      if (!confirm("Abgleich auf diesem Gerät beenden? Dein Lernstand hier und im Gist bleibt erhalten.")) return;
+      await Sync.disconnect(); renderSync();
+    };
+  } else {
+    el.innerHTML = `
+      <p class="note">1. <a class="link" href="https://github.com/settings/tokens/new?scopes=gist&description=Z%C3%AC%20Lernstand" target="_blank" rel="noopener">Schlüssel bei GitHub erstellen</a>: nur „gist“ ankreuzen, Ablaufdatum wählen, unten auf „Generate token“, Schlüssel kopieren.</p>
+      <p class="note">2. Hier einfügen. Auf dem zweiten Gerät denselben Schlüssel eintragen.</p>
+      <div class="field"><input class="input" id="token" type="password" placeholder="ghp_…" autocomplete="off" spellcheck="false" aria-label="GitHub-Schlüssel"><button class="btn small" id="syncOn">Verbinden</button></div>`;
+    $("#syncOn").onclick = async () => {
+      const t = $("#token").value;
+      if (!t.trim()) return;
+      $("#syncOn").disabled = true;
+      try { const u = await Sync.connect(t); toast("Verbunden mit " + u); }
+      catch (e) { await Sync.disconnect(); toast(e.message); }
+      renderSync();
+    };
+  }
 }
 
 function exportBackup() {
@@ -607,6 +662,8 @@ async function runImport(file) {
   try {
     if (!/\.(apkg|colpkg)$/i.test(file.name)) throw new Error("Bitte eine .apkg-Datei aus Anki wählen.");
     const r = await Apkg.importFile(file, step);
+    await Sync.applyExtra(); // Lernstand von anderen Geräten auf die neuen Karten übertragen
+    Sync.soon();
     sheet.querySelector("h2").textContent = "Import fertig";
     step(r.decks.map(d => `„${d.name}“: ${d.count} Karten`).join(", ") + (r.media ? `, ${r.media} Medien-Dateien.` : "."));
     sheet.querySelector("#act").innerHTML = `<a class="btn" style="width:100%" href="#/deck/${encodeURIComponent(r.decks[0]?.id || "")}">Stapel öffnen</a>`;
@@ -634,6 +691,12 @@ function toast(text) {
   await Store.loadAll();
   await seed();
   navigator.storage?.persist?.();
+  document.addEventListener("zi-synced", e => {
+    const page = (location.hash.split("/")[1] || "");
+    if (e.detail.ok && !S && (page === "" || page === "deck" || page === "stats")) route();
+    if (page === "settings") renderSync();
+  });
+  Sync.quiet();
   if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js");
   route();
 })();
