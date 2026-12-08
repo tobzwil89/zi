@@ -11,6 +11,10 @@ const Sync = (() => {
   const cfg = () => Store.mem.kv.sync || null;
   const enabled = () => !!cfg()?.gistId;
   const pick = (o, keys) => Object.fromEntries(keys.filter(k => k in o).map(k => [k, o[k]]));
+  // Welcher Kartenstand ist aktueller? Zuerst der Zeitstempel. Fehlt er (Stände aus der Zeit vor dem Abgleich),
+  // gewinnt der Stand, auf dem überhaupt gelernt wurde, und dann der mit mehr Wiederholungen.
+  const rank = c => c ? [c.mod || 0, c.isNew ? 0 : 1, c.reps || 0] : [0, 0, 0];
+  const newer = (a, b) => { const x = rank(a), y = rank(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
 
   async function gh(path, opts = {}, token = cfg()?.token) {
     const r = await fetch(API + path, {
@@ -32,7 +36,7 @@ const Sync = (() => {
     // Erinnerungen: ein Eintrag pro Gerät (Push-Adresse, Uhrzeit, Zeitzone), gelesen vom Erinnerungsdienst (GitHub Action)
     const push = { ...(M.kv.pushOthers || {}) };
     if (M.kv.push && M.kv.deviceId) push[M.kv.deviceId] = M.kv.push;
-    return { app: "zi", v: 1, cards, decks, settings: M.kv.settings || {}, push, revlog: [...M.revlog.values()] };
+    return { app: "zi", v: 1, cards, decks, settings: M.kv.settings || {}, push, log: M.kv.log || {}, revlog: [...M.revlog.values()] };
   }
 
   // Fremden Stand einarbeiten. Gibt zurück, ob dieses Gerät etwas hat, das dem anderen fehlt.
@@ -43,12 +47,12 @@ const Sync = (() => {
 
     for (const [id, r] of Object.entries(remote.cards || {})) {
       const l = M.cards.get(id);
-      if (!l) { if ((r.mod || 0) >= (extra.cards[id]?.mod || 0)) extra.cards[id] = r; continue; }
-      if ((r.mod || 0) > (l.mod || 0)) w.push(["cards", id, { ...l, ...r }]);
+      if (!l) { if (!newer(extra.cards[id], r)) extra.cards[id] = r; continue; }
+      if (newer(r, l)) w.push(["cards", id, { ...l, ...r }]);
     }
     for (const [id, c] of M.cards) {
       if (c.isNew && !c.mod) continue;
-      if ((c.mod || 0) > (remote.cards?.[id]?.mod || 0)) localNewer = true;
+      if (newer(c, remote.cards?.[id])) localNewer = true;
     }
     for (const [id, r] of Object.entries(remote.decks || {})) {
       const l = M.decks.get(id);
@@ -67,6 +71,20 @@ const Sync = (() => {
     }
     w.push(["kv", "pushOthers", others]);
     if (M.kv.push && (M.kv.push.mod || 0) > (remote.push?.[M.kv.deviceId]?.mod || 0)) localNewer = true;
+
+    // Altes Tagesprotokoll: pro Tag und Stapel gilt die größere Zahl
+    const log = structuredClone(M.kv.log || {});
+    let logChanged = false;
+    for (const [day, r] of Object.entries(remote.log || {})) {
+      const l = log[day] || (log[day] = { reviews: 0, decks: {} });
+      if ((r.reviews || 0) > (l.reviews || 0)) { l.reviews = r.reviews; logChanged = true; }
+      for (const [d, n] of Object.entries(r.decks || {})) if (n > (l.decks[d] || 0)) { l.decks[d] = n; logChanged = true; }
+    }
+    if (logChanged) w.push(["kv", "log", log]);
+    for (const [day, l] of Object.entries(M.kv.log || {})) {
+      const r = remote.log?.[day];
+      if (!r || (l.reviews || 0) > (r.reviews || 0) || Object.entries(l.decks || {}).some(([d, n]) => n > (r.decks?.[d] || 0))) { localNewer = true; break; }
+    }
 
     const remoteKeys = new Set();
     for (const e of remote.revlog || []) {
@@ -89,7 +107,7 @@ const Sync = (() => {
     for (const [id, r] of Object.entries(extra.cards)) {
       const l = M.cards.get(id);
       if (!l) continue;
-      if ((r.mod || 0) > (l.mod || 0)) w.push(["cards", id, { ...l, ...r }]);
+      if (newer(r, l)) w.push(["cards", id, { ...l, ...r }]);
       delete left.cards[id];
     }
     for (const [id, r] of Object.entries(extra.decks)) {
