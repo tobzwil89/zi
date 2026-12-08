@@ -4,18 +4,16 @@
 import webpush from "web-push";
 
 const VAPID_PUBLIC = "BCXxTXIHvO4EQixPrneyC9MgUngph5MgEsvUEymZpengnD8vATcy6bGw8q_kQFxc3Dd2462Uzq3a0Pmkm5pmiqc";
-const { GIST_ID, VAPID_PRIVATE, GH_TOKEN, FORCE } = process.env;
+const { GIST_ID, VAPID_PRIVATE, FORCE } = process.env;
 const now = Date.now();
 
 if (!GIST_ID || !VAPID_PRIVATE) { console.log("GIST_ID oder VAPID_PRIVATE fehlt, nichts zu tun."); process.exit(0); }
 
-const res = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
-  headers: { Accept: "application/vnd.github+json", ...(GH_TOKEN ? { Authorization: `Bearer ${GH_TOKEN}` } : {}) },
-});
+// Geheime Gists sind über ihre direkte Adresse ohne Anmeldung lesbar (der Actions-Schlüssel darf keine Gists lesen)
+const res = await fetch(`https://gist.githubusercontent.com/tobzwil89/${GIST_ID}/raw/zi-lernstand.json?t=${now}`);
+if (res.status === 404) { console.log("Im Gist ist noch kein Lernstand."); process.exit(0); }
 if (!res.ok) { console.log("Gist nicht lesbar:", res.status); process.exit(1); }
-const file = (await res.json()).files?.["zi-lernstand.json"];
-if (!file) { console.log("Im Gist ist noch kein Lernstand."); process.exit(0); }
-const data = JSON.parse(file.truncated ? await (await fetch(file.raw_url)).text() : file.content);
+const data = await res.json();
 
 // Uhrzeit und Lerntag in der Zeitzone des Geräts
 const local = (ts, tz) => {

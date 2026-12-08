@@ -27,7 +27,6 @@ jobs:
         env:
           GIST_ID: ${{ secrets.GIST_ID }}
           VAPID_PRIVATE: ${{ secrets.VAPID_PRIVATE }}
-          GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force && '1' || '' }}
 
       # GitHub schaltet geplante Abläufe nach 60 Tagen ohne Änderung am Repository ab.
