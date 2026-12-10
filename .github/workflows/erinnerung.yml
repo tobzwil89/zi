@@ -1,8 +1,9 @@
 name: Erinnerung
 
+# Gestartet wird stündlich um :58 von außen (cron-job.org ruft die GitHub-API auf).
+# GitHubs eigener Zeitplan hat sich als unzuverlässig erwiesen (4 von 48 Läufen in zwei Tagen).
+# Das Skript entscheidet pro Gerät, ob jetzt dessen Erinnerungszeit ist.
 on:
-  schedule:
-    - cron: "50 * * * *" # stündlich um :50, das Skript entscheidet pro Gerät, ob jetzt dessen Uhrzeit ist
   workflow_dispatch:
     inputs:
       force:
