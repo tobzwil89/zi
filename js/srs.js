@@ -14,7 +14,16 @@ const SRS = (() => {
   const inLearning = c => !c.isNew && (c.ivl === 0 || c.relearn);
   const isDue = (c, now = Date.now()) => !c.isNew && (inLearning(c) ? c.due <= now : c.due < dayStart(now) + DAY);
 
-  function schedule(c, grade, now = Date.now()) {
+  // Streuung wie bei Anki: Abstände ab 3 Tagen um ±5 % (mindestens ±1 Tag) zufällig verschieben,
+  // damit am selben Tag gelernte Wörter nicht für immer gemeinsam wiederkommen.
+  const spread = ivl => {
+    if (ivl < 3) return ivl;
+    const f = Math.max(1, Math.round(ivl * 0.05));
+    return ivl + Math.floor(Math.random() * (2 * f + 1)) - f;
+  };
+
+  // fuzz = true nur beim echten Bewerten, nicht für die Vorschau auf den Knöpfen
+  function schedule(c, grade, now = Date.now(), fuzz = false) {
     c = { ...c, reps: (c.reps || 0) + 1 };
     if (c.isNew || inLearning(c)) {
       if (grade === 1) { c.step = 0; c.due = now + STEPS[0] * MIN; }
@@ -37,6 +46,7 @@ const SRS = (() => {
     if (grade === 3) c.ivl = Math.max(c.ivl + 1, c.ivl * c.ease);
     if (grade === 4) { c.ivl = Math.max(c.ivl + 1, c.ivl * c.ease * 1.3); c.ease += 0.15; }
     c.ivl = Math.round(c.ivl);
+    if (fuzz) c.ivl = spread(c.ivl);
     c.due = dayStart(now) + c.ivl * DAY;
     return c;
   }

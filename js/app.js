@@ -461,7 +461,7 @@ async function rate(g) {
   if (!S?.cur || !S.revealed) return;
   const { id, c } = S.cur;
   const now = Date.now();
-  const next = { ...(g === "intro" ? SRS.introduce(c, now) : SRS.schedule(c, g, now)), mod: now };
+  const next = { ...(g === "intro" ? SRS.introduce(c, now) : SRS.schedule(c, g, now, true)), mod: now };
   const key = now + "|" + id;
   S.history.push({ id, c, key });
   S.count++;
