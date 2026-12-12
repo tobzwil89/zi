@@ -22,17 +22,19 @@ const SRS = (() => {
     return ivl + Math.floor(Math.random() * (2 * f + 1)) - f;
   };
 
+  // Drei Bewertungen: 1 = nicht gewusst, 2 = unsicher (hat gedauert), 3 = sofort gewusst.
+  // 4 kommt nur noch von „Kenne ich schon“ beim Vorstellen (und aus der alten Version).
   // fuzz = true nur beim echten Bewerten, nicht für die Vorschau auf den Knöpfen
   function schedule(c, grade, now = Date.now(), fuzz = false) {
     c = { ...c, reps: (c.reps || 0) + 1 };
     if (c.isNew || inLearning(c)) {
       if (grade === 1) { c.step = 0; c.due = now + STEPS[0] * MIN; c.missed = true; }
-      else if (grade === 2) { c.due = now + (c.step === 0 ? 6 : STEPS[c.step]) * MIN; }
-      else if (grade === 3 && c.step + 1 < STEPS.length) { c.step++; c.due = now + STEPS[c.step] * MIN; }
+      else if (grade === 2) { c.step = 1; c.due = now + STEPS[1] * MIN; }
       else {
-        // „Leicht“ nach einem „Nochmal“ in derselben Lernphase gibt 2 statt 4 Tage:
-        // Was eben noch falsch war, steckt erst im Kurzzeitgedächtnis.
-        c.ivl = c.relearn ? c.ivl : (grade === 4 ? (c.missed ? 2 : 4) : 1);
+        // Sofort gewusst: Nach dem Vorstellen oder nach einem Fehler kommt das Wort morgen wieder,
+        // denn eben Gesehenes steckt erst im Kurzzeitgedächtnis. Eine neue Karte, die ohne Vorstellung
+        // sofort sitzt (Hörkarte zu einem bekannten Wort), kommt nach 3 Tagen, „Kenne ich schon“ nach 4.
+        if (!c.relearn) c.ivl = grade >= 4 ? 4 : c.isNew && !c.missed ? 3 : 1;
         c.step = -1; c.relearn = false; delete c.missed; c.due = dayStart(now) + c.ivl * DAY;
       }
       c.isNew = false;
@@ -45,8 +47,8 @@ const SRS = (() => {
       return c;
     }
     if (grade === 2) { c.ivl = Math.max(c.ivl + 1, c.ivl * 1.2); c.ease = Math.max(1.3, c.ease - 0.15); }
-    if (grade === 3) c.ivl = Math.max(c.ivl + 1, c.ivl * c.ease);
-    if (grade === 4) { c.ivl = Math.max(c.ivl + 1, c.ivl * c.ease * 1.3); c.ease += 0.15; }
+    if (grade === 3) { c.ivl = Math.max(c.ivl + 1, c.ivl * c.ease); c.ease = Math.min(2.8, c.ease + 0.05); }
+    if (grade >= 4) { c.ivl = Math.max(c.ivl + 1, c.ivl * c.ease * 1.3); c.ease += 0.15; }
     c.ivl = Math.round(c.ivl);
     if (fuzz) c.ivl = spread(c.ivl);
     c.due = dayStart(now) + c.ivl * DAY;

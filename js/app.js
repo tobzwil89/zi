@@ -6,7 +6,7 @@ const esc = Render.esc;
 const HSK_DECK = "deck:HSK 1 (neu)";
 
 // ---------- Einstellungen und Protokoll ----------
-const settings = () => ({ autoSpeak: true, rate: 0.85, ...(M.kv.settings || {}) });
+const settings = () => ({ autoSpeak: true, rate: 0.85, examples: true, ...(M.kv.settings || {}) });
 const saveSettings = s => Store.write([["kv", "settings", { ...s, mod: Date.now() }]]).then(Sync.soon);
 // Bewertungsprotokoll: ein Eintrag pro Bewertung [Zeit, Karten-ID, Note (0 = vorgestellt), Abstand in Tagen, Stapel, neu?]
 // Dazu das alte Tagesprotokoll (kv.log) aus der Zeit vor dem Protokoll.
@@ -94,7 +94,26 @@ function deckStats(deckId, now = Date.now()) {
   const key = deck?.shuffle === false
     ? id => M.cards.get(id).pos || 0
     : id => hash(id + SRS.dayKey(now)); // gemischt, aber den ganzen Tag über gleich
-  r.newIds = r.newIds.map(id => [key(id), id]).sort((a, b) => a[0] - b[0]).map(x => x[1]).slice(0, limit);
+  // HSK-Deck: zuerst die Wörter, die man in China am meisten braucht; innerhalb der Stufe gemischt
+  const tier = id => { const w = Didaktik.wordId(M.cards.get(id).note); return w === null ? 2 : Didaktik.tier(w); };
+  r.newIds = r.newIds.map(id => [tier(id), key(id), id]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
+  // Verwechslungsgefahr: Ein Wort kommt erst neu dazu, wenn sein „Partner“ (z. B. 买/卖) schon sitzt,
+  // also mindestens einmal nach einem Tag gewusst wurde. Kurz vor dem Stichtag gilt die Sperre nicht mehr.
+  if (!(r.plan.auto && (r.plan.late || r.plan.daysLeft <= 2))) {
+    const picked = new Set();
+    r.newIds = r.newIds.filter(id => {
+      const c = M.cards.get(id), w = Didaktik.wordId(c.note);
+      if (w === null || c.ord !== 0) return true;
+      const blocked = Didaktik.partners(w).some(p => {
+        if (picked.has(p.id)) return true;
+        const pc = M.cards.get(`hsk1:${p.id}:0`);
+        return pc && !pc.isNew && (pc.ivl < 3 || pc.relearn);
+      });
+      if (!blocked) picked.add(w);
+      return !blocked;
+    });
+  }
+  r.newIds = r.newIds.slice(0, limit);
   r.newToday = r.newIds.length;
   r.doneNew = doneNew;
   return r;
@@ -117,6 +136,7 @@ function route() {
   document.querySelector(".sheet")?.remove();
   if (page === "deck") deckView(decodeURIComponent(arg));
   else if (page === "study") startStudy(decodeURIComponent(arg || ""));
+  else if (page === "test") startStudy(decodeURIComponent(arg || ""), true);
   else if (page === "search") searchView();
   else if (page === "settings") settingsView();
   else if (page === "stats") statsView();
@@ -240,6 +260,7 @@ function deckView(id) {
         <div class="field" style="margin-top:20px"><label for="goal">Alles können bis</label><input type="date" id="goal" value="${esc(d.goal || "")}"></div>
         ${planNote(s.plan)}
         <div class="field"><label for="npd">Neue Karten pro Tag</label><input type="number" id="npd" min="0" max="999" value="${s.plan.auto ? s.plan.perDay : d.newPerDay}" ${s.plan.auto ? "disabled" : ""}></div>
+        ${testPanel(id, s)}
         <div class="field"><label for="shuffle">Neue Karten mischen</label><input type="checkbox" class="switch" id="shuffle" ${d.shuffle === false ? "" : "checked"}></div>
         <div class="field"><label for="anki">Original-Design aus Anki</label><input type="checkbox" class="switch" id="anki" ${d.ankiStyle ? "checked" : ""}></div>
         <p class="note">Aus: Karten erscheinen im Stil dieser App, Schriftgrößen und Farben aus dem Deck werden ignoriert.</p>
@@ -263,6 +284,15 @@ function deckView(id) {
     Sync.deckDeleted(id, d.name); // auch auf den anderen Geräten löschen
     location.hash = "#/";
   };
+}
+function testPanel(id, s) {
+  const t = M.kv["test:" + id], last = M.kv["testResult:" + id];
+  const running = t && t.i < t.ids.length;
+  const lastLine = last ? `Letzter Test am ${new Date(last.at).toLocaleDateString("de-DE")}: ${last.right} von ${last.total} gewusst (${Math.round(last.right / last.total * 100)} %).` : "";
+  if (!s.learned && !running) return "";
+  return `<div class="field" style="margin-top:12px"><label>Abschlusstest</label>
+      <a class="btn small ${running ? "" : "secondary"}" href="#/test/${encodeURIComponent(id)}">${running ? `Weiter (${t.i}/${t.ids.length})` : "Starten"}</a></div>
+    <p class="note">Fragt jede schon eingeführte Karte genau einmal ab, egal ob sie fällig ist. Was du nicht weißt, kommt sofort zurück in die Wiederholung. Du kannst jederzeit unterbrechen. ${lastLine}</p>`;
 }
 function planNote(p) {
   if (!p.auto) return `<p class="note">Mit einem Datum rechnet Zì das Tagespensum selbst aus.</p>`;
@@ -289,10 +319,10 @@ function meaning(noteId) {
 
 // ---------- Lernen ----------
 let S = null; // Sitzung
-function startStudy(target) {
+function startStudy(target, test = false) {
   const ids = target === "all" ? allDecks().map(([id]) => id) : [target];
-  if (!ids.every(id => M.decks.has(id))) { location.hash = "#/"; return; }
-  S = { ids, target, count: 0, revealed: false, cur: null, history: [] };
+  if (!ids.every(id => M.decks.has(id)) || (test && target === "all")) { location.hash = "#/"; return; }
+  S = { ids, target, count: 0, revealed: false, cur: null, history: [], test: test ? testState(target) : null };
   const el = document.createElement("div");
   el.className = "study"; el.id = "study";
   el.innerHTML = `
@@ -325,6 +355,55 @@ function closeStudy() {
   S = null;
 }
 
+// ---------- Abschlusstest ----------
+// Jede eingeführte Karte des Stapels einmal, gemischt. Stand wird gespeichert, damit man unterbrechen kann.
+function testState(deckId) {
+  const key = "test:" + deckId;
+  let t = M.kv[key];
+  if (!t || t.i >= t.ids.length) {
+    const ids = [...M.cards.entries()].filter(([, c]) => c.deck === deckId && !c.isNew).map(([id]) => id);
+    for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+    t = { ids, i: 0, wrong: [], started: Date.now() };
+    Store.write([["kv", key, t]]);
+  }
+  return { key, deckId, t: structuredClone(t) };
+}
+async function testAnswer(ok) {
+  if (!S?.cur || !S.revealed) return;
+  const T = S.test, { id, c } = S.cur, now = Date.now();
+  const w = [];
+  if (!ok) {
+    T.t.wrong.push(id);
+    const next = { ...SRS.schedule(c, 1, now, true), mod: now };
+    w.push(["cards", id, next], ["revlog", now + "|" + id, [now, id, 1, next.ivl, c.deck, 0]]);
+  }
+  T.t.i++;
+  w.push(["kv", T.key, T.t]);
+  if (T.t.i >= T.t.ids.length) w.push(["kv", "testResult:" + T.deckId, { at: now, total: T.t.ids.length, right: T.t.ids.length - T.t.wrong.length, wrong: T.t.wrong }]);
+  await Store.write(w);
+  Sync.soon();
+  nextCard();
+}
+function testFinished() {
+  const T = S.test, total = T.t.ids.length, wrong = T.t.wrong;
+  const byOrd = o => { const all = T.t.ids.filter(id => id.endsWith(":" + o)); return [all.length - wrong.filter(id => id.endsWith(":" + o)).length, all.length]; };
+  const [lr, lt] = byOrd(0), [hr, ht] = byOrd(1);
+  const pct = total ? Math.round((total - wrong.length) / total * 100) : 0;
+  const words = [...new Set(wrong.map(id => M.cards.get(id)?.note))].map(n => meaning(n)).filter(Boolean);
+  const host = document.createElement("div");
+  host.className = "cardhost"; host.id = "host";
+  $("#host").replaceWith(host);
+  $("#cardbox .speak")?.remove();
+  host.innerHTML = `<div class="done test-result">
+    <h1 class="num">${pct} %</h1>
+    <p class="lede num">${total - wrong.length} von ${total} Karten gewusst. Lesen: ${lr}/${lt}, Hören: ${hr}/${ht}.</p>
+    ${words.length ? `<p class="note">Kommen jetzt in die Wiederholung:</p><ul class="miss">${words.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="lede">Alles gewusst.</p>`}
+  </div>`;
+  $("#cardbox").onclick = null;
+  $("#bar").innerHTML = `<a class="btn secondary" href="#/deck/${encodeURIComponent(T.deckId)}" style="width:100%;height:54px">Zum Stapel</a>`;
+  S.cur = null;
+}
+
 function pickNext(now = Date.now()) {
   const stats = S.ids.map(id => deckStats(id, now));
   const learnNow = [], learnSoon = [], reviews = [], news = [];
@@ -345,10 +424,20 @@ function pickNext(now = Date.now()) {
 
 async function nextCard() {
   if (!S) return;
-  const id = pickNext();
-  $("#sleft").innerHTML = `<b>${S.left.n}</b> neu · <b>${S.left.l}</b> lernen · <b>${S.left.r}</b> fällig`;
-  $("#undo").disabled = !S.history.length;
-  if (!id) return finished();
+  let id;
+  if (S.test) {
+    const t = S.test.t;
+    while (t.i < t.ids.length && !M.cards.has(t.ids[t.i])) t.i++; // gelöschte Karten überspringen
+    id = t.ids[t.i];
+    $("#sleft").innerHTML = `Abschlusstest · <b>${Math.min(t.i + 1, t.ids.length)}</b> von <b>${t.ids.length}</b>`;
+    $("#undo").disabled = true;
+    if (!id) return testFinished();
+  } else {
+    id = pickNext();
+    $("#sleft").innerHTML = `<b>${S.left.n}</b> neu · <b>${S.left.l}</b> lernen · <b>${S.left.r}</b> fällig`;
+    $("#undo").disabled = !S.history.length;
+    if (!id) return finished();
+  }
   const c = M.cards.get(id), note = M.notes.get(c.note), nt = note && M.notetypes.get(note.nt), deck = M.decks.get(c.deck);
   const tmpl = nt && (nt.cloze ? nt.tmpls[0] : nt.tmpls.find(t => t.ord === c.ord) || nt.tmpls[c.ord]);
   if (!tmpl) { // kaputte Karte überspringen
@@ -358,7 +447,7 @@ async function nextCard() {
   const html = Render.card(nt, tmpl, note, { ord: c.ord, deck: deck.name });
   S.cur = { id, c, nt, deck, html };
   S.revealed = false;
-  S.intro = c.isNew && c.ord === 0; // Erste Karte eines Worts: erst vorstellen, nicht abfragen
+  S.intro = !S.test && c.isNew && c.ord === 0; // Erste Karte eines Worts: erst vorstellen, nicht abfragen
   $("#sdeck").textContent = deck.name;
   if (S.intro) return introduce();
   await show("q");
@@ -412,6 +501,17 @@ const CARD_CSS = `
 .say svg { width: 24px; height: 24px; }
 details.hint { margin-top: 10px; color: var(--muted); font-size: 15px; }
 .anki .say { width: 40px; height: 40px; }
+.clean .vs { margin: 22px auto 0; max-width: 460px; font-size: 14px; line-height: 1.5; color: var(--muted); }
+.vs b { color: var(--text); font-weight: 600; }
+.vs .pz { font-family: var(--han); color: var(--text); }
+.clean .ex { display: flex; gap: 12px; align-items: center; text-align: left; margin: 22px auto 0; max-width: 460px; padding: 14px 16px;
+  border-radius: 16px; background: var(--ground); }
+.ex .say-ex { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 999px; border: 0;
+  background: var(--surface); color: var(--text); cursor: pointer; }
+.ex .say-ex svg { width: 18px; height: 18px; }
+.clean .exhz { font-family: var(--han); font-size: 20px; line-height: 1.4; }
+.clean .expy { font-size: 15px; color: var(--accent); margin-top: 2px; }
+.clean .exde { font-size: 14px; color: var(--muted); margin-top: 2px; }
 `;
 async function show(side) {
   const { nt, deck, html } = S.cur;
@@ -429,6 +529,8 @@ async function show(side) {
   wrap.style.setProperty("--hz", n <= 2 ? "72px" : n <= 5 ? "56px" : n <= 12 ? "36px" : "26px");
   if (!n && Render.stripHtml(src).trim().length <= 40) wrap.classList.add("short"); // nur kurzer Text, z. B. Pinyin
   wrap.append(Render.prepare(src, { clean }));
+  S.cur.ex = null;
+  if (side === "a" && clean) wrap.insertAdjacentHTML("beforeend", extraBlock(S.cur.c));
   shadow.append(style, wrap);
   for (const img of wrap.querySelectorAll("img[src]")) {
     const name = decodeURIComponent(img.getAttribute("src"));
@@ -437,6 +539,8 @@ async function show(side) {
     if (url) img.src = url;
   }
   wrap.onclick = e => {
+    const x = e.target.closest(".say-ex");
+    if (x) { e.stopPropagation(); speak(x.dataset.say); return; }
     const b = e.target.closest(".say");
     if (!b) return;
     e.stopPropagation();
@@ -452,14 +556,44 @@ async function show(side) {
   }
   S.wrap = wrap;
 }
+// Unter der Antwort: Verwechslungspartner, die schon eingeführt sind, und der Beispielsatz
+function extraBlock(c) {
+  const w = Didaktik.wordId(c.note);
+  if (w === null) return "";
+  let html = "";
+  const ps = Didaktik.partners(w).filter(p => { const pc = M.cards.get(`hsk1:${p.id}:0`); return pc && !pc.isNew; });
+  if (ps.length) {
+    const same = ps.filter(p => p.same), other = ps.filter(p => !p.same);
+    const item = p => { const x = Didaktik.word(p.id); return `<span class="pz">${esc(x.hanzi)}</span> ${esc(x.pinyin)} – ${esc(x.de)}`; };
+    if (same.length) html += `<div class="vs"><b>Klingt genau gleich:</b> ${same.map(item).join("; ")}.${c.ord === 1 ? " Beim Hören zählt jede dieser Bedeutungen als richtig, erst der Satz entscheidet." : ""}</div>`;
+    if (other.length) html += `<div class="vs"><b>Nicht verwechseln:</b> ${other.map(item).join("; ")}.</div>`;
+  }
+  const s = settings().examples ? Didaktik.sentence(w) : null;
+  if (s) {
+    S.cur.ex = s.hz;
+    html += `<div class="ex"><button class="say-ex" data-say="${esc(s.hz)}" aria-label="Satz vorlesen">${Render.SPEAKER}</button>
+      <div><div class="exhz">${esc(s.hz)}</div><div class="expy">${esc(s.py)}</div><div class="exde">${esc(s.de)}</div></div></div>`;
+  }
+  return html;
+}
+function speakSeq(texts) {
+  if (!("speechSynthesis" in window)) return;
+  speechSynthesis.cancel();
+  for (const t of texts.filter(Boolean)) {
+    const u = new SpeechSynthesisUtterance(Render.fixRadicals(t));
+    u.lang = "zh-CN"; u.rate = settings().rate; if (voice) u.voice = voice;
+    speechSynthesis.speak(u);
+  }
+}
 function speakCurrent() {
   const src = S.revealed ? S.cur.html.a : S.cur.html.q;
   speak(Render.firstChinese(src));
 }
 function autoplay(side) {
   const st = settings();
-  const sounds = [...S.wrap.querySelectorAll(".say")];
+  const sounds = [...S.wrap.querySelectorAll(".say:not(.say-ex)")];
   if (side === "a") { // nur Töne der Rückseite, die vorne noch nicht liefen
+    if (S.cur.ex && st.autoSpeak) return speakSeq([Render.firstChinese(S.cur.html.a), S.cur.ex]);
     const q = S.cur.html.q;
     const fresh = sounds.filter(b => b.dataset.audio ? !q.includes(`[sound:${b.dataset.audio}]`) : !q.includes(`data-say="${esc(b.dataset.say)}"`));
     if (fresh.length) return play(fresh[0]);
@@ -479,8 +613,15 @@ function reveal() {
     const n = SRS.schedule(c, g, now);
     return n.step === -1 && !n.relearn ? SRS.fmt(n.ivl * SRS.DAY) : SRS.fmt(n.due - now);
   };
-  $("#bar").innerHTML = `<div class="rate">
-    ${[["Nochmal", 1], ["Schwer", 2], ["Gut", 3], ["Leicht", 4]].map(([t, g]) =>
+  if (S.test) {
+    $("#bar").innerHTML = `<div class="rate three">
+      <button class="g1" id="tNo">Nicht gewusst</button><span></span><button class="g3" id="tYes">Gewusst</button></div>`;
+    $("#tNo").onclick = () => testAnswer(false);
+    $("#tYes").onclick = () => testAnswer(true);
+    return;
+  }
+  $("#bar").innerHTML = `<div class="rate three">
+    ${[["Nicht gewusst", 1], ["Unsicher", 2], ["Sofort gewusst", 3]].map(([t, g]) =>
       `<button class="g${g}" data-g="${g}">${t}<small class="num">${label(g)}</small></button>`).join("")}</div>`;
   $("#bar").querySelectorAll("button").forEach(b => b.onclick = () => rate(+b.dataset.g));
 }
@@ -505,10 +646,11 @@ async function undo() {
 }
 document.addEventListener("keydown", e => {
   if (!S?.cur || e.target.matches("input")) return;
-  if (e.code === "Space" || e.key === "Enter") { e.preventDefault(); S.intro ? rate("intro") : S.revealed ? rate(3) : reveal(); }
-  else if (S.revealed && !S.intro && "1234".includes(e.key)) rate(+e.key);
+  if (e.code === "Space" || e.key === "Enter") { e.preventDefault(); S.intro ? rate("intro") : !S.revealed ? reveal() : S.test ? testAnswer(true) : rate(3); }
+  else if (S.revealed && !S.intro && S.test && "12".includes(e.key)) testAnswer(e.key === "2");
+  else if (S.revealed && !S.intro && !S.test && "123".includes(e.key)) rate(+e.key);
   else if (e.key === "p") speakCurrent();
-  else if (e.key === "z") undo();
+  else if (e.key === "z" && !S.test) undo();
   else if (e.key === "Escape") leaveStudy();
 });
 
@@ -582,6 +724,7 @@ function settingsView() {
       <div><h2>Aussprache</h2><p>Die App nutzt die chinesische Stimme deines Geräts.</p></div>
       <div class="panel">
         <div class="field"><label for="auto">Antwort automatisch vorlesen</label><input type="checkbox" class="switch" id="auto" ${st.autoSpeak ? "checked" : ""}></div>
+        <div class="field"><label for="ex">Beispielsatz unter der Antwort</label><input type="checkbox" class="switch" id="ex" ${st.examples ? "checked" : ""}></div>
         <div class="field"><label for="rate">Sprechtempo</label><input type="range" id="rate" min="0.5" max="1.1" step="0.05" value="${st.rate}"></div>
         <div class="field"><span class="note" id="voice"></span><button class="link" id="test">Probe: 你好</button></div>
       </div>
@@ -609,6 +752,7 @@ function settingsView() {
   v.textContent = voice ? `Stimme: ${voice.name}` : "Keine chinesische Stimme gefunden. iPhone: Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Chinesisch.";
   $("#auto").onchange = e => saveSettings({ ...settings(), autoSpeak: e.target.checked });
   $("#rate").onchange = e => saveSettings({ ...settings(), rate: +e.target.value });
+  $("#ex").onchange = e => saveSettings({ ...settings(), examples: e.target.checked });
   $("#test").onclick = () => speak("你好");
   $("#import").onclick = pickImport;
   $("#export").onclick = exportBackup;
