@@ -26,12 +26,14 @@ const SRS = (() => {
   function schedule(c, grade, now = Date.now(), fuzz = false) {
     c = { ...c, reps: (c.reps || 0) + 1 };
     if (c.isNew || inLearning(c)) {
-      if (grade === 1) { c.step = 0; c.due = now + STEPS[0] * MIN; }
+      if (grade === 1) { c.step = 0; c.due = now + STEPS[0] * MIN; c.missed = true; }
       else if (grade === 2) { c.due = now + (c.step === 0 ? 6 : STEPS[c.step]) * MIN; }
       else if (grade === 3 && c.step + 1 < STEPS.length) { c.step++; c.due = now + STEPS[c.step] * MIN; }
       else {
-        c.ivl = c.relearn ? c.ivl : (grade === 4 ? 4 : 1);
-        c.step = -1; c.relearn = false; c.due = dayStart(now) + c.ivl * DAY;
+        // „Leicht“ nach einem „Nochmal“ in derselben Lernphase gibt 2 statt 4 Tage:
+        // Was eben noch falsch war, steckt erst im Kurzzeitgedächtnis.
+        c.ivl = c.relearn ? c.ivl : (grade === 4 ? (c.missed ? 2 : 4) : 1);
+        c.step = -1; c.relearn = false; delete c.missed; c.due = dayStart(now) + c.ivl * DAY;
       }
       c.isNew = false;
       return c;

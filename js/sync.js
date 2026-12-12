@@ -6,7 +6,7 @@ const Sync = (() => {
   const API = "https://api.github.com";
   const FILE = "zi-lernstand.json";
   const STATE = ["isNew", "step", "ivl", "ease", "due", "lapses", "reps", "relearn", "mod"];
-  const DECK = ["newPerDay", "shuffle", "ankiStyle", "mod"];
+  const DECK = ["newPerDay", "goal", "shuffle", "ankiStyle", "mod"];
   const BUILTIN = "deck:HSK 1 (neu)"; // auf jedem Gerät eingebaut, wird nicht hochgeladen
   let running = null, timer = null, deckActions = { install: [], remove: [] };
 
@@ -35,7 +35,7 @@ const Sync = (() => {
     const M = Store.mem, d = M.decks.get(id), cards = [], notes = {}, notetypes = {};
     for (const [cid, c] of M.cards) if (c.deck === id) { cards.push([cid, c.note, c.ord, c.pos || 0]); notes[c.note] = M.notes.get(c.note); }
     for (const n of Object.values(notes)) if (n && !notetypes[n.nt]) notetypes[n.nt] = M.notetypes.get(n.nt);
-    return { id, deck: { name: d.name, created: d.created, newPerDay: d.newPerDay, shuffle: d.shuffle, ankiStyle: d.ankiStyle }, notetypes, notes, cards };
+    return { id, deck: { name: d.name, created: d.created, newPerDay: d.newPerDay, goal: d.goal, shuffle: d.shuffle, ankiStyle: d.ankiStyle }, notetypes, notes, cards };
   }
   async function install(b) {
     const M = Store.mem, w = [], now = Date.now();

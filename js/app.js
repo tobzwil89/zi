@@ -61,6 +61,22 @@ function eligibleNew(id, c) {
   const s = M.cards.get(sibling0(id));
   return !s || s.ivl > 0; // Rückseiten-Karten erst, wenn die erste Karte der Notiz sitzt
 }
+// Stichtag: Bis zu diesem Datum soll alles sitzen. Neue Karten kommen bis GOAL_BUFFER Tage davor,
+// danach nur noch Wiederholungen. Das Tagespensum ergibt sich aus dem, was noch übrig ist,
+// und passt sich an, wenn ein Tag ausfällt oder mehr gelernt wurde.
+const GOAL_BUFFER = 4;
+function newPlan(deck, newAll, doneNew, now = Date.now()) {
+  const fixed = { perDay: deck?.newPerDay ?? 20, auto: false };
+  if (!deck?.goal || !/^\d{4}-\d{2}-\d{2}$/.test(deck.goal)) return fixed;
+  const today = SRS.dayStart(now);
+  const goal = SRS.dayStart(new Date(deck.goal + "T12:00:00").getTime());
+  if (goal < today) return fixed; // Stichtag vorbei: wieder feste Zahl
+  const last = goal - GOAL_BUFFER * SRS.DAY; // letzter Tag mit neuen Karten
+  const end = last >= today ? last : goal;  // Puffer schon angebrochen: bis zum Stichtag selbst verteilen
+  const daysLeft = Math.round((end - today) / SRS.DAY) + 1;
+  const remaining = newAll + doneNew; // Stand zu Beginn des Tages
+  return { perDay: Math.ceil(remaining / daysLeft), auto: true, remaining, daysLeft, last: end, late: last < today };
+}
 function deckStats(deckId, now = Date.now()) {
   const deck = M.decks.get(deckId);
   const doneNew = todayLog().decks[deckId] || 0;
@@ -73,7 +89,8 @@ function deckStats(deckId, now = Date.now()) {
     if (c.ivl > 0 && !c.relearn) { r.learned++; if (c.due < end) { r.review++; r.reviewIds.push(id); } }
     else { r.learnIds.push(id); if (c.due <= now) r.learn++; else if (c.due < end) r.learnSoon++; }
   }
-  const limit = Math.max(0, (deck?.newPerDay ?? 20) - doneNew);
+  r.plan = newPlan(deck, r.newAll, doneNew, now);
+  const limit = Math.max(0, r.plan.perDay - doneNew);
   const key = deck?.shuffle === false
     ? id => M.cards.get(id).pos || 0
     : id => hash(id + SRS.dayKey(now)); // gemischt, aber den ganzen Tag über gleich
@@ -118,7 +135,7 @@ function homeView() {
   const due = decks.reduce((a, x) => a + x.s.review + x.s.learn, 0);
   const fresh = decks.reduce((a, x) => a + x.s.newToday, 0);
   const total = due + fresh;
-  const limit = decks.reduce((a, x) => a + (x.d.newPerDay ?? 20), 0);
+  const limit = decks.reduce((a, x) => a + x.s.plan.perDay, 0);
   const t = todayLog();
   const sk = streak();
   const line = total
@@ -206,7 +223,7 @@ function deckView(id) {
     <div class="grid">
       <div class="tile s3"><span class="label">Karten</span><span class="value num">${s.total}</span><span class="cap">${s.newAll} noch nie gesehen</span></div>
       <div class="tile s3"><span class="label">Gelernt</span><span class="value num">${s.learned}</span><span class="cap">aus der Lernphase heraus</span></div>
-      <div class="tile s3"><span class="label">Neu heute</span><span class="value num">${s.doneNew}</span><span class="cap">von ${d.newPerDay} erlaubt</span></div>
+      <div class="tile s3"><span class="label">Neu heute</span><span class="value num">${s.doneNew}</span><span class="cap">von ${s.plan.perDay} ${s.plan.auto ? "laut Plan" : "erlaubt"}</span></div>
       <div class="tile s3"><span class="label">Im Lernen</span><span class="value num">${s.learnIds.length}</span><span class="cap">kurze Abstände</span></div>
       ${wall.length ? `
       <section class="panel s8">
@@ -220,7 +237,9 @@ function deckView(id) {
       <section class="panel ${wall.length ? "s4" : "s12"}">
         <div class="panel-head"><h2>Nächste 7 Tage</h2></div>
         ${forecast(id)}
-        <div class="field" style="margin-top:20px"><label for="npd">Neue Karten pro Tag</label><input type="number" id="npd" min="0" max="999" value="${d.newPerDay}"></div>
+        <div class="field" style="margin-top:20px"><label for="goal">Alles können bis</label><input type="date" id="goal" value="${esc(d.goal || "")}"></div>
+        ${planNote(s.plan)}
+        <div class="field"><label for="npd">Neue Karten pro Tag</label><input type="number" id="npd" min="0" max="999" value="${s.plan.auto ? s.plan.perDay : d.newPerDay}" ${s.plan.auto ? "disabled" : ""}></div>
         <div class="field"><label for="shuffle">Neue Karten mischen</label><input type="checkbox" class="switch" id="shuffle" ${d.shuffle === false ? "" : "checked"}></div>
         <div class="field"><label for="anki">Original-Design aus Anki</label><input type="checkbox" class="switch" id="anki" ${d.ankiStyle ? "checked" : ""}></div>
         <p class="note">Aus: Karten erscheinen im Stil dieser App, Schriftgrößen und Farben aus dem Deck werden ignoriert.</p>
@@ -235,6 +254,7 @@ function deckView(id) {
   });
   const setDeck = patch => Store.write([["decks", id, { ...M.decks.get(id), ...patch, mod: Date.now() }]]).then(Sync.soon);
   $("#npd").onchange = e => setDeck({ newPerDay: Math.max(0, +e.target.value || 0) });
+  $("#goal").onchange = e => setDeck({ goal: e.target.value || null }).then(() => deckView(id));
   $("#shuffle").onchange = e => setDeck({ shuffle: e.target.checked });
   $("#anki").onchange = e => setDeck({ ankiStyle: e.target.checked });
   $("#del").onclick = async () => {
@@ -243,6 +263,13 @@ function deckView(id) {
     Sync.deckDeleted(id, d.name); // auch auf den anderen Geräten löschen
     location.hash = "#/";
   };
+}
+function planNote(p) {
+  if (!p.auto) return `<p class="note">Mit einem Datum rechnet Zì das Tagespensum selbst aus.</p>`;
+  const day = new Date(p.last).toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric" });
+  if (!p.remaining) return `<p class="note">Alle Karten sind eingeführt. Bis zum Stichtag nur noch Wiederholungen.</p>`;
+  return `<p class="note num">${p.remaining} neue Karten auf ${p.daysLeft} ${p.daysLeft === 1 ? "Tag" : "Tage"} bis ${day} verteilt, also ${p.perDay} am Tag.
+    ${p.late ? "Der Puffer vor dem Stichtag ist schon angebrochen." : `Danach ${GOAL_BUFFER} Tage nur Wiederholungen.`} Fällt ein Tag aus, verteilt Zì den Rest neu.</p>`;
 }
 async function deleteDeckLocal(id) {
   const w = [["decks", id, null]];

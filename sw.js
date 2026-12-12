@@ -1,6 +1,6 @@
 // Offline: eigene Dateien zuerst aus dem Netz (damit Updates ankommen), sonst aus dem Cache.
 // Schriften und Bibliotheken von fremden Servern: Cache zuerst.
-const CACHE = "zi-v4";
+const CACHE = "zi-v5";
 const OWN = ["./", "index.html", "words.js", "js/store.js", "js/srs.js", "js/render.js", "js/apkg.js", "js/sync.js", "js/stats.js", "js/app.js",
   "manifest.webmanifest", "icons/icon.svg", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
 
