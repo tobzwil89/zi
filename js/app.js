@@ -131,7 +131,7 @@ function route() {
   const h = location.hash.slice(1) || "/";
   const [, page, arg] = h.split("/");
   document.querySelectorAll("[data-tab]").forEach(a => a.classList.toggle("on",
-    a.dataset.tab === (["search", "settings", "stats"].includes(page) ? page : "home")));
+    a.dataset.tab === (["search", "settings", "stats", "tippen"].includes(page) ? page : "home")));
   closeStudy();
   document.querySelector(".sheet")?.remove();
   if (page === "deck") deckView(decodeURIComponent(arg));
@@ -140,6 +140,7 @@ function route() {
   else if (page === "search") searchView();
   else if (page === "settings") settingsView();
   else if (page === "stats") statsView();
+  else if (page === "tippen") Tippen.view();
   else homeView();
   window.scrollTo(0, 0);
 }
