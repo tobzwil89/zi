@@ -66,6 +66,7 @@ const Sync = (() => {
 
   async function gh(path, opts = {}, token = cfg()?.token) {
     const r = await fetch(API + path, {
+      cache: "no-store", // immer der aktuelle Stand, nie aus dem Browser-Speicher
       ...opts,
       headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", ...(opts.body ? { "Content-Type": "application/json" } : {}) },
     });
@@ -238,7 +239,8 @@ const Sync = (() => {
     return running;
   }
   const quiet = () => run().catch(() => {});
-  function soon() { clearTimeout(timer); if (enabled()) timer = setTimeout(quiet, 15000); }
+  // Nach einer Bewertung: spätestens 15 s später hochladen, auch wenn ohne Pause weitergelernt wird
+  function soon() { if (enabled() && !timer) timer = setTimeout(() => { timer = null; quiet(); }, 15000); }
 
   // Erstes Verbinden: vorhandenes Lernstand-Gist suchen, sonst eines anlegen
   async function connect(token) {
@@ -260,7 +262,8 @@ const Sync = (() => {
   const disconnect = () => Store.write([["kv", "sync", null]]);
 
   addEventListener("online", quiet);
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { clearTimeout(timer); quiet(); } else quiet(); });
+  addEventListener("focus", quiet);
+  document.addEventListener("visibilitychange", quiet);
 
   return { connect, disconnect, run, quiet, soon, enabled, cfg, applyExtra, deckImported, deckDeleted, _merge: merge, _payload: payload, _pack: pack, _unpack: unpack, _bundle: bundle };
 })();

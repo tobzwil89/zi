@@ -920,8 +920,15 @@ function toast(text) {
     const page = (location.hash.split("/")[1] || "");
     if (e.detail.ok && !S && (page === "" || page === "deck" || page === "stats")) route();
     if (page === "settings") { renderSync(); renderReminder(); }
+    // Die offene Karte wurde inzwischen auf einem anderen Gerät bewertet: weiter mit der nächsten
+    if (S?.cur && M.cards.get(S.cur.id) !== S.cur.c) nextCard();
   });
-  Sync.quiet();
   if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js");
+  // Erst den gemeinsamen Stand holen, dann die App zeigen (höchstens 10 s warten)
+  if (Sync.enabled()) {
+    view.innerHTML = `<p class="note">Lernstand wird geholt …</p>`;
+    const ok = await Promise.race([Sync.run().catch(() => false), new Promise(r => setTimeout(r, 10000))]);
+    if (!ok) toast("Abgleich hat nicht geklappt. Du siehst den letzten Stand dieses Geräts.");
+  }
   route();
 })();
